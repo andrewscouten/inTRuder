@@ -197,3 +197,68 @@ def test_rep_units_floors_whole_copies():
 
 def test_empty_sequence_yields_nothing():
     assert find_in_record(genomic(""), FinderParams()) == []
+
+
+# --- which bases may form a call ---------------------------------------------
+
+def test_masked_record_is_an_error_naming_record_and_count():
+    from intruder.pipeline.trf.find import MaskedInputError
+    record = genomic(FLANK + "X" * 12 + FLANK, contig="masked_1")
+    with pytest.raises(MaskedInputError, match=r"masked_1.*12 'X'"):
+        find_in_record(record, GENOME)
+
+
+def test_lowercase_repeat_is_found_as_uppercase():
+    clean = find_in_record(genomic(FLANK + "CAG" * 30 + FLANK), GENOME)
+    soft = find_in_record(genomic((FLANK + "CAG" * 30 + FLANK).lower()), GENOME)
+    assert soft == clean and soft
+    assert all(call.motif == call.motif.upper() for call in soft)
+
+
+def _finder_reporting(monkeypatch, *spans):
+    """Stand in for pytrf, reporting ``(start, end, motif)`` spans (1-based inclusive)."""
+    from types import SimpleNamespace
+
+    from intruder.pipeline.trf import find
+
+    def atr_finder(name, sequence, **kwargs):
+        return [SimpleNamespace(start=a, end=b, motif=m, identity=100.0) for a, b, m in spans]
+
+    monkeypatch.setattr(find, "_import_pytrf", lambda: SimpleNamespace(ATRFinder=atr_finder))
+
+
+def test_a_run_of_n_is_never_a_call():
+    assert find_in_record(genomic(FLANK + "N" * 40 + FLANK), GENOME) == []
+
+
+def test_a_run_of_n_reported_by_the_finder_is_dropped_and_counted(monkeypatch):
+    from intruder.pipeline.trf.find import FindStats
+    sequence = FLANK + "N" * 40 + FLANK
+    _finder_reporting(monkeypatch, (len(FLANK) + 1, len(FLANK) + 40, "N"))
+    stats = FindStats()
+    assert find_in_record(genomic(sequence), GENOME, stats) == []
+    assert stats.dropped_non_acgt_tract == 1
+
+
+def test_a_call_with_n_inside_its_tract_is_dropped_and_counted(monkeypatch):
+    from intruder.pipeline.trf.find import FindStats
+    sequence = FLANK + "CAG" * 15 + "N" + "CAG" * 15 + FLANK
+    start = len(FLANK) + 1
+    _finder_reporting(monkeypatch, (start, start + 90, "CAG"))
+    stats = FindStats()
+    assert find_in_record(genomic(sequence), GENOME, stats) == []
+    assert stats.dropped_non_acgt_tract == 1
+
+
+def test_the_real_finder_never_returns_a_tract_with_n():
+    sequence = FLANK + "CAG" * 15 + "N" + "CAG" * 15 + FLANK
+    for call in find_in_record(genomic(sequence), GENOME):
+        assert set(sequence[call.start:call.end]) <= set("ACGT")
+
+
+def test_a_clean_repeat_is_unchanged_and_counts_nothing():
+    from intruder.pipeline.trf.find import FindStats
+    stats = FindStats()
+    record = genomic(FLANK + "CAG" * 30 + FLANK)
+    assert find_in_record(record, GENOME, stats) == find_in_record(record, GENOME)
+    assert stats.dropped_non_acgt_tract == 0

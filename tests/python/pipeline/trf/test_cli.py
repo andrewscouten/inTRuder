@@ -760,3 +760,10 @@ def test_a_broken_pipe_out_of_the_listing_is_not_an_attribute_error(capsys):
     finally:
         builtins.print = real
     assert "Broken pipe" in capsys.readouterr().err
+
+
+def test_find_refuses_a_masked_fasta(tmp_path, capsys):
+    fasta = write_fasta(tmp_path, masked_1=FLANK + "X" * 12 + FLANK)
+    assert main(["find", str(fasta), str(tmp_path / "calls.tsv")]) == 1
+    err = capsys.readouterr().err
+    assert str(fasta) in err and "masked_1" in err and "12 'X'" in err

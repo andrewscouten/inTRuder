@@ -57,6 +57,17 @@ a homopolymer; divides `rep_units` down by that same multiple; and disagrees
 with `novelty` and `strchive`, which key every call through
 `trcore.motifs.canonical_motif` and had already reduced it.
 
+**Which bases may form a call.** Lower-case (soft-masked) bases are real bases
+and are upper-cased before scanning. An `X` anywhere in a record means the input
+is masked (for example a Kraken2 low-complexity library) and `find` fails with
+an error naming the input, the record and the number of `X` characters; there is
+no option to continue. Other non-ACGT characters (`N`, IUPAC codes) are
+legitimate in draft assemblies and do not fail the run: a call whose tract
+contains one is dropped, so a run of `N` is never reported as a repeat. The
+number dropped is printed in the `[trf]` summary line when nonzero and, from Python, is
+`FindStats.dropped_non_acgt_tract`. The call table carries no flank sequence, so
+there is no flank rule.
+
 `--format` defaults to sniffing the file name and refuses to guess when it
 cannot tell. `--profile` defaults to matching the source, so naming one is only
 needed to override the other.

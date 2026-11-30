@@ -13,14 +13,15 @@ parameter profile suits the input, and -- because an insertion has no reference
 interval and a contig has no sample -- which schema the calls are written in.
 
     params      finder settings, and the sv/genome profiles
-    find        the finder itself; records in, RepeatCall out
+    find        the finder itself; records in, RepeatCall out. Rejects masked
+                input (``X``) and drops calls whose tract has non-ACGT bases
     filters     named thresholds on a call table, and the presets grouping them
     writers     the two output schemas, plus BED export
     cli         the `python -m intruder.pipeline.trf` command line
 """
 
 from .filters import CATALOG, PASS, PRESETS, Check, add_repeat_coverage
-from .find import RepeatCall, find_in_record, find_repeats
+from .find import FindStats, MaskedInputError, RepeatCall, find_in_record, find_repeats
 from .params import GENOME, PROFILES, SV, FinderParams
 from .writers import (
     BED_COLUMNS,
@@ -43,7 +44,9 @@ __all__ = [
     "PROFILES",
     "SV",
     "Check",
+    "FindStats",
     "FinderParams",
+    "MaskedInputError",
     "RepeatCall",
     "add_repeat_coverage",
     "find_in_record",

@@ -27,14 +27,14 @@ import argparse
 import csv
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
 
 from intruder.trcore.io import read_fasta, read_insertions, sample_names
 
 from . import filters
-from .find import find_in_record, find_repeats
+from .find import FindStats, MaskedInputError, find_in_record, find_repeats
 from .params import DEFAULT_PROFILE, PROFILES
 from .writers import (
     GENOME_COLUMNS,
@@ -163,6 +163,9 @@ class _Tally:
     #: an insertion with no sequence before it becomes a record.
     empty: int = 0
 
+    #: Calls dropped for a non-ACGT base (``N``, IUPAC) in the tract.
+    finder: FindStats = field(default_factory=FindStats)
+
 
 def _primed(rows: Iterator[dict]) -> Iterator[dict]:
     """Pull the first row now, before the caller opens an output file.
@@ -219,6 +222,9 @@ def run_find(args) -> int:
     counted = f"{tally.records} record(s) scanned"
     if tally.empty:
         counted += f" ({tally.empty} empty)"
+    if tally.finder.dropped_non_acgt_tract:
+        counted += (f", {tally.finder.dropped_non_acgt_tract} call(s) dropped for "
+                    f"non-ACGT bases in the tract")
     print(f"[trf] {counted}, {written} call row(s) written", file=sys.stderr)
 
     if args.bed:
@@ -244,7 +250,7 @@ def _find_in_vcf(args, params, tally: _Tally) -> Iterator[dict]:
     def rows():
         for record, variant in records:
             tally.records += 1
-            for call in find_in_record(record, params):
+            for call in find_in_record(record, params, tally.finder):
                 yield from insertion_rows(call, variant, samples)
     return rows()
 
@@ -285,7 +291,7 @@ def _find_in_fasta(args, params, tally: _Tally) -> Iterator[dict]:
                 tally.empty += 1
             yield record
 
-    return (genome_row(call, genome) for call in find_repeats(scan(), params))
+    return (genome_row(call, genome) for call in find_repeats(scan(), params, tally.finder))
 
 
 # --------------------------------------------------------------------------- #
@@ -456,6 +462,9 @@ def main(argv: list[str] | None = None) -> int:
         # not a crash. The guards in `trcore.io` and `find` already say which
         # command installs it; a traceback on top only buries that.
         print(f"error: {exc}", file=sys.stderr)
+        return 1
+    except MaskedInputError as exc:
+        print(f"error: {getattr(args, 'input', 'input')}: {exc}", file=sys.stderr)
         return 1
     except (OSError, RuntimeError) as exc:
         # An unreadable input is the other ordinary failure, and it used to be

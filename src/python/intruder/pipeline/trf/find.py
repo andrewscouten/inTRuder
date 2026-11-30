@@ -33,11 +33,29 @@ A call's offsets are measured inside the record it was found in. Turning them
 into a reference interval is :meth:`trcore.io.Origin.locate`'s job and only
 succeeds for a genomic record -- see :mod:`trcore.io.records` for why an
 insertion has no interval to give.
+
+Which bases a call may be made of is decided here, once, whatever the source:
+
+* Case carries no meaning. Soft-masked lower-case bases are real bases and the
+  sequence is upper-cased before it is scanned.
+* ``X`` means the input is masked (a Kraken2-style low-complexity mask writes
+  runs of ``X``) and is not a genome. A record containing any ``X`` raises
+  :class:`MaskedInputError`, naming the record and the count; nothing is
+  scanned. There is no option to continue past it, because the finder reports an
+  ``X`` run as a single-base repeat.
+* Any other base outside ``ACGT`` -- ``N`` or an IUPAC ambiguity code, which
+  draft assemblies carry legitimately -- does not fail the run. A call whose
+  tract contains one is dropped, so a run of ``N`` is never reported as a
+  repeat, and the drop is counted in :attr:`FindStats.dropped_non_acgt_tract`.
+
+The tract is what the call spans, ``sequence[start:end]``. This step emits no
+flanks or anchors, so there is no flank rule to apply here.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -48,6 +66,26 @@ from intruder.trcore.io import Origin, SeqRecord
 from intruder.trcore.motifs import primitive_unit
 
 from .params import FinderParams
+
+_ACGT_ONLY = re.compile(r"[ACGT]*")
+
+
+class MaskedInputError(ValueError):
+    """A record contains ``X``: the sequence is masked and cannot be scanned."""
+
+
+@dataclass
+class FindStats:
+    """What the finder discarded, accumulated across the records it was given.
+
+    Pass one instance to :func:`find_in_record` or :func:`find_repeats` and read
+    it after the calls have been consumed; :func:`find_repeats` is lazy, so the
+    counts are only complete once it is exhausted.
+    """
+
+    #: Calls dropped because the tract held a base outside ``ACGT`` (``N``, IUPAC).
+    dropped_non_acgt_tract: int = 0
+
 
 #: pytrf reports ``repeat.start`` 1-based inclusive, as a VCF reports POS.
 _PYTRF_COORD_BASE = 1
@@ -89,8 +127,13 @@ class RepeatCall:
         return self.origin.locate(self.start, self.end)
 
 
-def find_in_record(record: SeqRecord, params: FinderParams) -> list[RepeatCall]:
+def find_in_record(record: SeqRecord, params: FinderParams,
+                   stats: FindStats | None = None) -> list[RepeatCall]:
     """Every repeat in one record, as a list.
+
+    The sequence is upper-cased first. A record containing ``X`` raises
+    :class:`MaskedInputError`; a call whose tract contains any other non-ACGT
+    base is dropped and counted in ``stats.dropped_non_acgt_tract``.
 
     Returned eagerly rather than streamed because a caller that needs the
     record's own context -- the VCF writer needs the variant's genotypes to fan
@@ -99,8 +142,22 @@ def find_in_record(record: SeqRecord, params: FinderParams) -> list[RepeatCall]:
     the saving that motivates one record per insertion.
     """
     finder = _import_pytrf()
+    sequence = record.sequence.upper()
+    masked = sequence.count("X")
+    if masked:
+        raise MaskedInputError(
+            f"record {record.name!r} contains {masked} 'X' character(s): the input is "
+            f"masked (for example a Kraken2 low-complexity library) and cannot be "
+            f"searched for repeats; use the unmasked sequence")
     with _quiet(params.quiet):
-        found = list(finder.ATRFinder(record.name, record.sequence, **params.as_kwargs()))
+        found = list(finder.ATRFinder(record.name, sequence, **params.as_kwargs()))
+    kept = []
+    for repeat in found:
+        if not _ACGT_ONLY.fullmatch(sequence, repeat.start - _PYTRF_COORD_BASE, repeat.end):
+            if stats is not None:
+                stats.dropped_non_acgt_tract += 1
+            continue
+        kept.append(repeat)
     return [
         RepeatCall(
             name=record.name,
@@ -110,15 +167,15 @@ def find_in_record(record: SeqRecord, params: FinderParams) -> list[RepeatCall]:
             motif=primitive_unit(repeat.motif),
             purity=float(repeat.identity) / 100,
         )
-        for repeat in found
+        for repeat in kept
     ]
 
 
-def find_repeats(records: Iterable[SeqRecord],
-                 params: FinderParams) -> Iterator[RepeatCall]:
-    """Every repeat in every record, streamed."""
+def find_repeats(records: Iterable[SeqRecord], params: FinderParams,
+                 stats: FindStats | None = None) -> Iterator[RepeatCall]:
+    """Every repeat in every record, streamed; see :func:`find_in_record` for the base rules."""
     for record in records:
-        yield from find_in_record(record, params)
+        yield from find_in_record(record, params, stats)
 
 
 @contextmanager
